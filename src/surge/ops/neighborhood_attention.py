@@ -31,9 +31,7 @@ def neighborhood_attention2d(
     rejected, including a conservative allowance for masked tile lanes.
     """
     if any(t.ndim != 5 for t in (q, k, v)) or q.shape != k.shape or q.shape != v.shape:
-        raise ValueError(
-            "q, k and v must have the same (batch, height, width, heads, head_dim) shape"
-        )
+        raise ValueError("q, k and v must have the same (batch, height, width, heads, head_dim) shape")
     if q.device != k.device or q.device != v.device:
         raise ValueError("q, k and v must be on the same CUDA or MPS device")
     if q.dtype != k.dtype or q.dtype != v.dtype:
@@ -43,41 +41,31 @@ def neighborhood_attention2d(
         torch.bfloat16,
         torch.float32,
     ):
-        raise ValueError(
-            "neighborhood_attention2d requires CUDA or MPS FP16, BF16 or FP32 tensors"
-        )
+        raise ValueError("neighborhood_attention2d requires CUDA or MPS FP16, BF16 or FP32 tensors")
     if q.shape[-1] not in (16, 32, 64, 128):
         raise ValueError("head_dim must be 16, 32, 64 or 128")
     if q.shape[0] == 0 or q.shape[-2] == 0:
         raise ValueError("batch and heads must be nonempty")
     kernel = (kernel_size, kernel_size) if isinstance(kernel_size, int) else kernel_size
-    if len(kernel) != 2 or any(
-        not isinstance(n, int) or n < 3 or n > 13 or n % 2 == 0 for n in kernel
-    ):
+    if len(kernel) != 2 or any(not isinstance(n, int) or n < 3 or n > 13 or n % 2 == 0 for n in kernel):
         raise ValueError("kernel_size must contain two odd integers from 3 through 13")
     kh, kw = kernel
     if q.shape[1] < kh or q.shape[2] < kw:
         raise ValueError("the neighborhood cannot exceed the input size")
     if fp32_precision not in ("tf32x3", "ieee", "tf32", "bf16x3", "bf16x6"):
-        raise ValueError(
-            'fp32_precision must be "tf32x3", "ieee", "tf32", "bf16x3" or "bf16x6"'
-        )
+        raise ValueError('fp32_precision must be "tf32x3", "ieee", "tf32", "bf16x3" or "bf16x6"')
     if scale is not None and not math.isfinite(scale):
         raise ValueError("scale must be finite")
 
     b, h, w, heads, dim = q.shape
     # Masked lanes also form offsets; tiles/chunks contain at most 128 lanes.
     if (b * h * w + 128 * (w + 1)) * heads * dim >= 2**31:
-        raise ValueError(
-            "input exceeds the safe 32-bit indexing limit for neighborhood attention"
-        )
+        raise ValueError("input exceeds the safe 32-bit indexing limit for neighborhood attention")
 
     if q.device.type == "mps":
         from ._neighborhood_attention_metal import _forward as metal_forward
 
-        return metal_forward(
-            q, k, v, kh, kw, q.shape[-1] ** -0.5 if scale is None else scale
-        )
+        return metal_forward(q, k, v, kh, kw, q.shape[-1] ** -0.5 if scale is None else scale)
 
     from ._neighborhood_attention_triton import _forward
 

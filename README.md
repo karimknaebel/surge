@@ -6,6 +6,7 @@
 
 ## 📢 News
 
+- 2026-12-10: Training code released.
 - 2026-11-09: Replaced NATTEN with [custom Triton and Metal kernels](src/surge/ops) for Neighborhood Attention.
 - 2026-09-25: Accepted to [NeurIPS 2026](https://neurips.cc/Conferences/2026).
 - 2026-08-21: Evaluation code released.
@@ -22,7 +23,7 @@ git clone https://github.com/karimknaebel/surge
 cd surge
 ```
 
-Then install SurGe with the inference CLI and evaluation dependencies:
+Install the dependencies for inference, evaluation, and training:
 
 ```bash
 uv sync --all-extras
@@ -31,7 +32,7 @@ uv sync --all-extras
 This creates a virtual environment in `.venv/`.
 Run commands with `uv run` (e.g., `uv run surge-infer ...`), or just activate it as usual with `source .venv/bin/activate`.
 
-Alternatively, with pip: `pip install -e ".[cli,eval]"`
+Alternatively, with pip: `pip install -e ".[cli,eval,train]"`
 
 ### As a library
 
@@ -54,13 +55,13 @@ Do not apply ImageNet normalization or similar preprocessing.
 import torch
 from surge import SurGe
 
-model = SurGe.from_pretrained("karimknaebel/surge-large").eval().cuda()
+model = SurGe.from_pretrained("karimknaebel/surge-large").cuda()
 image = torch.rand(1, 3, 518, 518, device="cuda")
 
 with torch.autocast("cuda", dtype=torch.float16):
     result = model.infer(image)
-points = result["points"]          # (B, H, W, 3)
-depth = result["depth"]            # (B, H, W)
+points = result["points"]  # (B, H, W, 3)
+depth = result["depth"]  # (B, H, W)
 intrinsics = result["intrinsics"]  # (B, 3, 3)
 ```
 
@@ -79,7 +80,7 @@ Add output flags as needed:
 uv run surge-infer path/to/images --save-maps --save-glb --save-ply
 ```
 
-Useful options include `--max-size 1200`, `--tokens max`, `--fov-x 60`, `--fp16`, and `--filter-sky`.
+Use `--forward-output-area min` for faster inference or `surge-infer --help` for all options.
 For interactive viewing, use `--show-mesh` to open the reconstructed mesh with trimesh, or `--rerun` to log the inference results to a Rerun viewer.
 
 ### 🖥️ Gradio App
@@ -95,19 +96,82 @@ mkdir -p data/eval
 uv run hf download Ruicheng/monocular-geometry-evaluation \
   --repo-type dataset \
   --local-dir data/eval
-
-cd data/eval
-unzip '*.zip'
-cd ../..
+unzip 'data/eval/*.zip' -d data/eval
 ```
 
-Run the full suite:
+Run the full suite from the repository root:
 
 ```bash
 uv run surge-eval --output eval_output/surge.json
 ```
 
 We include [official surge-large results](eval_output/surge-large.d9de0808.json) for reference.
+
+### Training
+
+Prepare your training data using [MoGe's data preparation guide](https://github.com/microsoft/MoGe/blob/74fbce054ebed49800de42d0ad0e83495065719a/docs/train.md#data-preparation).
+
+#### Fine-tuning quickstart
+
+The [example config](examples/finetune/config.py) fine-tunes the released surge-large checkpoint on four Virtual KITTI 2 scenes and holds out `Scene06` for validation.
+To use your own data, set the training and validation datasets in the config.
+
+From the repository root, download and preprocess the Virtual KITTI 2 images, depth maps, and camera metadata.
+
+```bash
+mkdir -p data/raw/virtual_kitti_2
+wget -c -P data/raw/virtual_kitti_2 \
+  https://download.europe.naverlabs.com/virtual_kitti_2.0.3/vkitti_2.0.3_rgb.tar \
+  https://download.europe.naverlabs.com/virtual_kitti_2.0.3/vkitti_2.0.3_depth.tar \
+  https://download.europe.naverlabs.com/virtual_kitti_2.0.3/vkitti_2.0.3_textgt.tar.gz
+tar -xf data/raw/virtual_kitti_2/vkitti_2.0.3_rgb.tar -C data/raw/virtual_kitti_2
+tar -xf data/raw/virtual_kitti_2/vkitti_2.0.3_depth.tar -C data/raw/virtual_kitti_2
+tar -xf data/raw/virtual_kitti_2/vkitti_2.0.3_textgt.tar.gz -C data/raw/virtual_kitti_2
+uv run examples/finetune/preprocess_virtual_kitti_2.py data/raw/virtual_kitti_2
+```
+
+Start fine-tuning in a fresh workspace.
+
+```bash
+uv run surge-train examples/finetune/config.py -w workspace/finetune
+```
+
+> [!TIP]
+> Print the fully resolved config with `uv run cfgx dump --format ruff examples/finetune/config.py`.
+
+#### Reproducing the surge-large checkpoint from the paper
+
+> [!NOTE]
+> GPT-6.2-Astra extracted this training code from the internal codebase we used to train surge-large.
+> We sanity-checked the port and ran automated tests for correctness.
+> We haven't yet run the full three-stage recipe with this port, but we plan to do so soon.
+
+Point the [dataset configs](configs/surge-large/data/datasets) at your processed data in MoGe format.
+Run the three stages in order, using the same workspace so each stage resumes from the previous checkpoint.
+
+```bash
+uv run surge-train configs/surge-large/stage1_base_resolution.py -w workspace/surge-large
+uv run surge-train configs/surge-large/stage2_high_resolution.py -w workspace/surge-large
+uv run surge-train configs/surge-large/stage3_synthetic_finetune.py -w workspace/surge-large
+```
+
+For reference, our internal runs used four 96 GB GH200 GPUs per node.
+We measured about 400 ms per step on four nodes at base resolution and 500 ms per step on eight nodes at high resolution.
+
+#### Multi-GPU training
+
+Start one `surge-train` process per GPU with your preferred distributed launcher.
+Each process selects its GPU using `LOCAL_RANK`.
+When `WORLD_SIZE > 1`, SurGe initializes DDP with NCCL using PyTorch's standard rendezvous variables (`RANK`, `WORLD_SIZE`, `MASTER_ADDR`, and `MASTER_PORT`).
+
+Gradient accumulation is computed automatically, so `global_batch_size` must be divisible by `WORLD_SIZE * micro_batch_size`.
+
+For example, on one node with four GPUs:
+
+```bash
+uv run torchrun --standalone --nproc-per-node=4 --no-python surge-train \
+  configs/surge-large/stage1_base_resolution.py -w workspace/surge-large
+```
 
 ### Output Conventions
 
@@ -155,11 +219,11 @@ BF16 also works, but its lower precision can produce slightly less clean results
 
 ## 🧩 Point Gradient Matching ($\mathcal{L}_{\mathrm{pgm}}$)
 
-The self-contained [point gradient matching loss](src/surge/losses.py) used to train SurGe is included for reference.
+See the [point gradient matching loss](src/surge/training/losses.py#L22) used to train SurGe.
 
 ## 🧩 Point Map Normal Mean Angular Error ($\mathrm{MAE}_{\mathrm{normal}}$)
 
-The [normal mean angular error metric](src/surge/evaluation/metrics.py#L122-L132) used to evaluate surface normals is included in the evaluation code.
+The [normal mean angular error metric](src/surge/evaluation/metrics.py#L97-L117) used to evaluate surface normals is included in the evaluation code.
 
 ## ⚖️ License
 

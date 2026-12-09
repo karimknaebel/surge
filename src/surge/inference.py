@@ -1,3 +1,4 @@
+import argparse
 import os
 from typing import Literal
 
@@ -12,13 +13,21 @@ from surge import SurGe
 from surge.utils.geometry_numpy import depth_occlusion_edge_numpy
 
 DEFAULT_CHECKPOINT = "karimknaebel/surge-large"
-DEFAULT_TOKEN_RANGE = (1024, 2802)
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
 
 # Model/Rerun camera space is RDF; trimesh/glTF export space is RUB.
 RDF_RUB_SCALE = np.array([1, -1, -1], dtype=np.float32)
 TRIMESH_UV_SCALE = np.array([1, -1], dtype=np.float32)
 TRIMESH_UV_OFFSET = np.array([0, 1], dtype=np.float32)
+
+
+def parse_forward_output_area(value: str) -> int | Literal["min", "max"]:
+    if value in ("min", "max"):
+        return value
+    area = int(value)
+    if area <= 0:
+        raise argparse.ArgumentTypeError("pixel count must be positive")
+    return area
 
 
 def resize_to_max_size(image: np.ndarray, max_size: int | None) -> np.ndarray:
@@ -36,12 +45,7 @@ def resize_to_max_size(image: np.ndarray, max_size: int | None) -> np.ndarray:
 
 
 def image_to_tensor(image: np.ndarray, device: torch.device) -> torch.Tensor:
-    return (
-        torch.from_numpy(image.astype(np.float32) / 255.0)
-        .permute(2, 0, 1)
-        .unsqueeze(0)
-        .to(device)
-    )
+    return torch.from_numpy(image.astype(np.float32) / 255.0).permute(2, 0, 1).unsqueeze(0).to(device)
 
 
 def postprocess_output(
@@ -81,7 +85,8 @@ def infer_image(
     model: SurGe,
     image: np.ndarray,
     device: torch.device,
-    num_tokens: int | Literal["min", "max"],
+    *,
+    forward_output_area: int | Literal["min", "max"] = "max",
     resize_output: bool = True,
     force_projection: bool = True,
     fov_x: float | None = None,
@@ -91,7 +96,7 @@ def infer_image(
         image,
         model.infer(
             image_to_tensor(image, device),
-            num_tokens=num_tokens,
+            forward_output_area=forward_output_area,
             resize_output=resize_output,
             force_projection=force_projection,
             fov_x=fov_x,
@@ -100,6 +105,23 @@ def infer_image(
     )
 
 
+def predict_batch(model: SurGe, image: torch.Tensor, *, fp16=False, **kwargs):
+    with torch.autocast(image.device.type, dtype=torch.float16, enabled=fp16):
+        output = model.infer(image, **kwargs)
+    return {
+        "points_scale_invariant": output["points"].float(),
+        "depth_scale_invariant": output["depth"].float(),
+        "intrinsics": output["intrinsics"].float(),
+    }, output.get("native_points")
+
+
+def predict_sample(model: SurGe, image: torch.Tensor, *, fp16=False, **kwargs):
+    prediction, native = predict_batch(model, image[None], fp16=fp16, **kwargs)
+    return {k: v[0] for k, v in prediction.items()}, native
+
+
+# Based on MoGe's textured mesh export, with SurGe's normal and occlusion masks.
+# https://github.com/microsoft/MoGe/blob/07444410f1e33f402353b99d6ccd26bd31e469e8/moge/scripts/infer.py#L125-L150
 def build_mesh(
     result: dict[str, np.ndarray],
     edge_threshold: float,
@@ -115,15 +137,13 @@ def build_mesh(
             thickness=2,
         )
 
-    faces, vertices, vertex_colors, vertex_uvs, vertex_normals = (
-        utils3d.np.build_mesh_from_map(
-            result["points"],
-            image.astype(np.float32) / 255.0,
-            utils3d.np.uv_map(height, width),
-            result["normal"],
-            mask=mask,
-            tri=True,
-        )
+    faces, vertices, vertex_colors, vertex_uvs, vertex_normals = utils3d.np.build_mesh_from_map(
+        result["points"],
+        image.astype(np.float32) / 255.0,
+        utils3d.np.uv_map(height, width),
+        result["normal"],
+        mask=mask,
+        tri=True,
     )
 
     vertices = vertices * RDF_RUB_SCALE

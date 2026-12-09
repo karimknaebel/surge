@@ -10,6 +10,8 @@ dependencies = [
   "torch>=2.12",
   "torchvision",
   "numpy",
+  "scipy",
+  "pillow",
   "utils3d @ git+https://github.com/EasternJournalist/utils3d.git@eeafc2786ec603b2e4f491538c8f2583637905f5",
   "opencv-python-headless<5",
   "timm>=1.0.15",
@@ -28,16 +30,29 @@ cli = [
   "tqdm",
 ]
 eval = [
-  "moge @ git+https://github.com/microsoft/MoGe.git@74fbce054ebed49800de42d0ad0e83495065719a",
+  "cfgx[format]>=0.6,<0.7",
+  "trainloop>=0.13,<0.14",
+  "itar>=0.5,<0.6",
+  "pipeline @ git+https://github.com/EasternJournalist/pipeline.git@1c511390d90226c00c101f34b84df26a0f8789b4",
   "rich",
+]
+train = [
+  "surge[eval]",
+  "humanize>=4.15.0",
+  "tqdm",
+  "wandb",
 ]
 
 [dependency-groups]
-dev = ["pytest>=8.3.5"]
+dev = [
+    "pytest>=8.3.5",
+    "ruff>=0.17.6",
+]
 
 [project.scripts]
 surge-infer = "surge.cli:main"
 surge-eval = "surge.evaluation.cli:main"
+surge-train = "surge.training.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/karimknaebel/surge"
@@ -47,23 +62,14 @@ requires = ["uv_build>=0.13.7,<0.14.0"]
 build-backend = "uv_build"
 
 [tool.uv]
-exclude-dependencies = [
-  { package = { name = "moge" }, dependencies = ["flex-gemm", "torch", "torchvision"] },
-]
 required-environments = [
   "sys_platform == 'linux' and platform_machine == 'x86_64'",
   "sys_platform == 'linux' and platform_machine == 'aarch64'",
+  "sys_platform == 'darwin' and platform_machine == 'arm64'",
 ]
 
-[[tool.uv.index]]
-name = "pytorch-cu132"
-url = "https://download.pytorch.org/whl/cu132"
-explicit = true
+[tool.ruff]
+line-length = 120
 
-[tool.uv.sources]
-torch = [
-  { index = "pytorch-cu132", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
-]
-torchvision = [
-  { index = "pytorch-cu132", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
-]
+[tool.ruff.format]
+docstring-code-format = true

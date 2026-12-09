@@ -55,12 +55,8 @@ class NAD(nn.Module):
         init_values = repeat_stage_arg(init_values)
         qk_norm = repeat_stage_arg(qk_norm)
         upsample_mode = repeat_stage_arg(upsample_mode, num_stages - 1)
-        upsample_refine_padding_mode = repeat_stage_arg(
-            upsample_refine_padding_mode, num_stages - 1
-        )
-        upsample_refine_kernel_size = repeat_stage_arg(
-            upsample_refine_kernel_size, num_stages - 1
-        )
+        upsample_refine_padding_mode = repeat_stage_arg(upsample_refine_padding_mode, num_stages - 1)
+        upsample_refine_kernel_size = repeat_stage_arg(upsample_refine_kernel_size, num_stages - 1)
 
         self.stages = nn.ModuleList(
             [
@@ -81,20 +77,30 @@ class NAD(nn.Module):
                     norm_layer=norm_layer,
                     next_embed_dim=embed_dim[i + 1] if i < num_stages - 1 else None,
                     upsample_mode=upsample_mode[i] if i < num_stages - 1 else None,
-                    upsample_refine_kernel_size=upsample_refine_kernel_size[i]
-                    if i < num_stages - 1
-                    else None,
-                    upsample_refine_padding_mode=upsample_refine_padding_mode[i]
-                    if i < num_stages - 1
-                    else None,
+                    upsample_refine_kernel_size=upsample_refine_kernel_size[i] if i < num_stages - 1 else None,
+                    upsample_refine_padding_mode=upsample_refine_padding_mode[i] if i < num_stages - 1 else None,
                 )
                 for i in range(num_stages)
             ]
         )
 
     def enable_gradient_checkpointing(self):
+        self._gradient_checkpointing = True
         for stage in self.stages:
             stage.enable_gradient_checkpointing()
+
+    def compile(self, *args, **kwargs):
+        if torch.__version__.startswith("2.14."):
+            from torch._inductor.kernel import conv  # noqa: F401
+            from torch._inductor.lowering import make_fallback
+
+            # Bypass Torch 2.14's convolution-backward stride guards when the image size changes.
+            make_fallback(torch.ops.aten.convolution_backward.default, warn=False, override_decomp=True)
+        if torch.__version__.startswith(("2.14.", "2.15.")) and getattr(self, "_gradient_checkpointing", False):
+            # DDP partitioning can fail on checkpointed graphs with symbolic sizes.
+            # https://github.com/pytorch/pytorch/issues/134182
+            torch._dynamo.config.optimize_ddp = False
+        super().compile(*args, **kwargs)
 
     def forward(self, in_features: list[torch.Tensor]):
         first_feature = next(x for x in in_features if x is not None)
@@ -105,9 +111,7 @@ class NAD(nn.Module):
             _warn_bf16()
         batch_shape = first_feature.shape[:-3]
         in_features = [
-            x.reshape(-1, *x.shape[-3:]).permute(0, 2, 3, 1).contiguous()
-            if x is not None
-            else None
+            x.reshape(-1, *x.shape[-3:]).permute(0, 2, 3, 1).contiguous() if x is not None else None
             for x in in_features
         ]
 
@@ -118,8 +122,7 @@ class NAD(nn.Module):
             out_features.append(output)
 
         out_features = [
-            x.permute(0, 3, 1, 2).unflatten(0, batch_shape) if x is not None else None
-            for x in out_features
+            x.permute(0, 3, 1, 2).unflatten(0, batch_shape) if x is not None else None for x in out_features
         ]
         return out_features
 
@@ -166,13 +169,9 @@ class NADStage(nn.Module):
         )
         self.rope_half = getattr(self.rope, "rotate_half", False)
 
-        self.input_projection = (
-            nn.Linear(dim_in, embed_dim) if dim_in is not None else nn.Identity()
-        )
+        self.input_projection = nn.Linear(dim_in, embed_dim) if dim_in is not None else nn.Identity()
         self.input_scale = (
-            LayerScale(embed_dim, init_values=input_init_values)
-            if input_init_values is not None
-            else nn.Identity()
+            LayerScale(embed_dim, init_values=input_init_values) if input_init_values is not None else nn.Identity()
         )
         self.blocks = nn.Sequential(
             *(
@@ -190,9 +189,7 @@ class NADStage(nn.Module):
                 for _ in range(depth)
             )
         )
-        self.output_projection = (
-            nn.Linear(embed_dim, dim_out) if dim_out is not None else None
-        )
+        self.output_projection = nn.Linear(embed_dim, dim_out) if dim_out is not None else None
         self.upsample = (
             UpsampleBlock(
                 embed_dim,
@@ -225,9 +222,7 @@ class NADStage(nn.Module):
     ) -> tuple[torch.Tensor | None, torch.Tensor]:
         device_type = feature.device.type if feature is not None else x.device.type
         with torch.autocast(device_type=device_type, enabled=False):
-            feature = self.input_projection(
-                feature.float() if feature is not None else None
-            )
+            feature = self.input_projection(feature.float() if feature is not None else None)
         feature = self.input_scale(feature)
         if x is None:
             x = feature
@@ -238,9 +233,7 @@ class NADStage(nn.Module):
             x = block(x, rope_embed)
         assert x.dtype == torch.float32, "NAD stage output should be fp32"
         with torch.autocast(device_type=device_type, enabled=False):
-            output = (
-                self.output_projection(x) if self.output_projection is not None else None
-            )
+            output = self.output_projection(x) if self.output_projection is not None else None
             if self.upsample is not None:
                 x = self.upsample(x)
         return output, x
@@ -273,11 +266,7 @@ class NADBlock(nn.Module):
             proj_drop=proj_drop,
             rope_half=rope_half,
         )
-        self.ls1 = (
-            LayerScale(dim, init_values=init_values)
-            if init_values is not None
-            else nn.Identity()
-        )
+        self.ls1 = LayerScale(dim, init_values=init_values) if init_values is not None else nn.Identity()
 
         self.norm2 = _make_norm_layer(norm_layer, dim)
         hidden_channels = int(dim * mlp_ratio)
@@ -286,11 +275,7 @@ class NADBlock(nn.Module):
             _make_activation_layer(act_layer),
             nn.Linear(hidden_channels, dim),
         )
-        self.ls2 = (
-            LayerScale(dim, init_values=init_values)
-            if init_values is not None
-            else nn.Identity()
-        )
+        self.ls2 = LayerScale(dim, init_values=init_values) if init_values is not None else nn.Identity()
 
     def forward(
         self,
@@ -303,7 +288,8 @@ class NADBlock(nn.Module):
         return x
 
 
-# adjusted from https://github.com/SHI-Labs/NATTEN/blob/92750c3cf837652d58b6091e5ebd37dcad46e753/src/natten/modules.py#L42
+# Based on NATTEN's attention layer, with optional Q/K normalization and rotary embeddings.
+# https://github.com/SHI-Labs/NATTEN/blob/92750c3cf837652d58b6091e5ebd37dcad46e753/src/natten/modules.py#L42
 class NeighborhoodAttention2d(nn.Module):
     def __init__(
         self,
@@ -360,6 +346,8 @@ class NeighborhoodAttention2d(nn.Module):
         return f"kernel_size={self.kernel_size}"
 
 
+# Upsampling and weight initialization are based on MoGe's Resampler.
+# https://github.com/microsoft/MoGe/blob/07444410f1e33f402353b99d6ccd26bd31e469e8/moge/model/modules.py#L146-L165
 class UpsampleBlock(nn.Module):
     def __init__(
         self,
@@ -423,9 +411,7 @@ class PixelShuffle2d(nn.Module):
         self.scale_factor = scale_factor
         self.proj = nn.Linear(in_channels, out_channels * scale_factor**2)
         with torch.no_grad():
-            self.proj.weight.view(
-                scale_factor, scale_factor, out_channels, in_channels
-            )[:] = self.proj.weight.view(
+            self.proj.weight.view(scale_factor, scale_factor, out_channels, in_channels)[:] = self.proj.weight.view(
                 scale_factor, scale_factor, out_channels, in_channels
             )[:1, :1]
 
@@ -439,10 +425,7 @@ class PixelShuffle2d(nn.Module):
 
 
 def _warn_bf16():
-    warnings.warn(
-        "NAD is running under BF16 autocast. "
-        "FP16 is recommended for cleaner results at high resolutions."
-    )
+    warnings.warn("NAD is running under BF16 autocast. FP16 is recommended for cleaner results at high resolutions.")
 
 
 torch.compiler.config.reorderable_logging_functions.add(_warn_bf16)

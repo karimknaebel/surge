@@ -57,9 +57,7 @@ class DINOv2Encoder(BaseEncoder):
         for i in range(len(self.backbone.blocks)):
             self.backbone.blocks[i] = checkpoint_wrapper(self.backbone.blocks[i])
 
-    def forward_backbone(
-        self, image: torch.Tensor, intermediate_layers: int | list[int]
-    ):
+    def forward_backbone(self, image: torch.Tensor, intermediate_layers: int | list[int]):
         with torch.no_grad() if self.frozen else nullcontext():
             features = self.backbone.get_intermediate_layers(
                 image,

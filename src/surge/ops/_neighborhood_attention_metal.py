@@ -6,9 +6,7 @@ import torch
 
 @cache
 def _kernel(dtype, dim, kh, kw, th):
-    scalar = {torch.float16: "half", torch.bfloat16: "bfloat", torch.float32: "float"}[
-        dtype
-    ]
+    scalar = {torch.float16: "half", torch.bfloat16: "bfloat", torch.float32: "float"}[dtype]
     return torch.mps.compile_shader(
         f"#define D {dim}\n#define KH {kh}\n#define KW {kw}\n#define T {scalar}\n#define TH {th}\n"
         + f"#define S {'half' if dtype == torch.float16 else 'float'}\n"
@@ -17,9 +15,7 @@ def _kernel(dtype, dim, kh, kw, th):
 
 
 @torch.library.custom_op("surge::neighborhood_attention2d_mps", mutates_args=())
-def _forward(
-    q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, kh: int, kw: int, scale: float
-) -> torch.Tensor:
+def _forward(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, kh: int, kw: int, scale: float) -> torch.Tensor:
     b, h, w, heads, dim = q.shape
     out = torch.empty(q.shape, device=q.device, dtype=q.dtype)
     th = 2 if dim <= 64 else 1
@@ -47,9 +43,7 @@ def _(q, k, v, kh, kw, scale):
 
 
 def _backward(ctx, grad):
-    raise RuntimeError(
-        "MPS neighborhood attention supports forward only; use CUDA for backward"
-    )
+    raise RuntimeError("MPS neighborhood attention supports forward only; use CUDA for backward")
 
 
 _forward.register_autograd(_backward)

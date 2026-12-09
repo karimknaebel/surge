@@ -39,14 +39,8 @@ class BaseEncoder(nn.Module):
                 if d_out is not None
                 else nn.Identity()
                 for _, d_out in zip(
-                    range(
-                        intermediate_layers
-                        if isinstance(intermediate_layers, int)
-                        else len(intermediate_layers)
-                    ),
-                    dim_out
-                    if isinstance(dim_out, Sequence)
-                    else itertools.repeat(dim_out),
+                    range(intermediate_layers if isinstance(intermediate_layers, int) else len(intermediate_layers)),
+                    dim_out if isinstance(dim_out, Sequence) else itertools.repeat(dim_out),
                 )
             ]
         )
@@ -62,9 +56,7 @@ class BaseEncoder(nn.Module):
     def enable_gradient_checkpointing(self):
         pass
 
-    def forward_backbone(
-        self, image: torch.Tensor, intermediate_layers: int | list[int]
-    ):
+    def forward_backbone(self, image: torch.Tensor, intermediate_layers: int | list[int]):
         raise NotImplementedError
 
     def forward(
@@ -73,11 +65,7 @@ class BaseEncoder(nn.Module):
         token_rows: int,
         token_cols: int,
         return_class_token: bool = False,
-    ) -> (
-        tuple[torch.Tensor | list[torch.Tensor], torch.Tensor]
-        | torch.Tensor
-        | list[torch.Tensor]
-    ):
+    ) -> tuple[torch.Tensor | list[torch.Tensor], torch.Tensor] | torch.Tensor | list[torch.Tensor]:
         image = F.interpolate(
             image,
             (token_rows * self.patch_size[0], token_cols * self.patch_size[1]),

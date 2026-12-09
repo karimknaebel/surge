@@ -1,15 +1,12 @@
+# Based on MoGe's evaluation metrics.
+# https://github.com/microsoft/MoGe/blob/74fbce054ebed49800de42d0ad0e83495065719a/moge/test/metrics.py
+
 import torch
 import utils3d
-from moge.utils.alignment import (
-    align_depth_affine,
-    align_points_scale_xyz_shift,
-)
-from moge.utils.geometry_torch import (
-    angle_diff_vec3,
-    intrinsics_to_fov,
-    mask_aware_nearest_resize,
-)
-from moge.utils.tools import key_average
+from trainloop.utils import key_average
+
+from surge.utils.alignment import align_depth_affine, align_points_scale_xyz_shift
+from surge.utils.geometry_torch import angle_diff_vec3
 
 DELTA_THRESHOLDS = (0.01, 0.05, 0.25)
 MIN_SEGMENT_PIXELS = 10
@@ -28,41 +25,29 @@ def delta_depth(pred: torch.Tensor, gt: torch.Tensor, threshold: float) -> float
 def depth_metrics_dict(pred: torch.Tensor, gt: torch.Tensor) -> dict[str, float]:
     return {
         "rel": rel_depth(pred, gt),
-        **{
-            f"delta_{threshold:.2f}": delta_depth(pred, gt, threshold)
-            for threshold in DELTA_THRESHOLDS
-        },
+        **{f"delta_{threshold:.2f}": delta_depth(pred, gt, threshold) for threshold in DELTA_THRESHOLDS},
     }
 
 
 def rel_point(pred: torch.Tensor, gt: torch.Tensor, eps: float = 1e-6) -> float:
-    return (
-        (torch.norm(pred - gt, dim=-1) / (torch.norm(gt, dim=-1) + eps)).mean().item()
-    )
+    return (torch.norm(pred - gt, dim=-1) / (torch.norm(gt, dim=-1) + eps)).mean().item()
 
 
 def delta_point(pred: torch.Tensor, gt: torch.Tensor, threshold: float) -> float:
     dist_pred = torch.norm(pred, dim=-1)
     dist_gt = torch.norm(gt, dim=-1)
     dist_err = torch.norm(pred - gt, dim=-1)
-    return (
-        (dist_err < threshold * torch.minimum(dist_gt, dist_pred)).float().mean().item()
-    )
+    return (dist_err < threshold * torch.minimum(dist_gt, dist_pred)).float().mean().item()
 
 
 def point_metrics_dict(pred: torch.Tensor, gt: torch.Tensor) -> dict[str, float]:
     return {
         "rel": rel_point(pred, gt),
-        **{
-            f"delta_{threshold:.2f}": delta_point(pred, gt, threshold)
-            for threshold in DELTA_THRESHOLDS
-        },
+        **{f"delta_{threshold:.2f}": delta_point(pred, gt, threshold) for threshold in DELTA_THRESHOLDS},
     }
 
 
-def rel_point_local(
-    pred: torch.Tensor, gt: torch.Tensor, diameter: torch.Tensor
-) -> float:
+def rel_point_local(pred: torch.Tensor, gt: torch.Tensor, diameter: torch.Tensor) -> float:
     return (torch.norm(pred - gt, dim=-1) / diameter).mean().item()
 
 
@@ -88,15 +73,9 @@ def boundary_f1(
     )
     neighbor_mask = (neighbor_x**2 + neighbor_y**2) <= radius**2 + 1e-5
 
-    pred_window = utils3d.pt.sliding_window(
-        pred, window_size=2 * radius + 1, stride=1, dim=(-2, -1)
-    )
-    gt_window = utils3d.pt.sliding_window(
-        gt, window_size=2 * radius + 1, stride=1, dim=(-2, -1)
-    )
-    mask_window = neighbor_mask & utils3d.pt.sliding_window(
-        mask, window_size=2 * radius + 1, stride=1, dim=(-2, -1)
-    )
+    pred_window = utils3d.pt.sliding_window(pred, window_size=2 * radius + 1, stride=1, dim=(-2, -1))
+    gt_window = utils3d.pt.sliding_window(gt, window_size=2 * radius + 1, stride=1, dim=(-2, -1))
+    mask_window = neighbor_mask & utils3d.pt.sliding_window(mask, window_size=2 * radius + 1, stride=1, dim=(-2, -1))
 
     pred_rel = pred_window / pred[radius:-radius, radius:-radius, None, None]
     gt_rel = gt_window / gt[radius:-radius, radius:-radius, None, None]
@@ -110,13 +89,9 @@ def boundary_f1(
         true_positive = (pred_label & gt_label & valid).float().sum()
         precision = true_positive / (pred_label & valid).float().sum().clamp_min(1e-12)
         recall = true_positive / (gt_label & valid).float().sum().clamp_min(1e-12)
-        scores.append(
-            (2 * precision * recall / (precision + recall).clamp_min(1e-12)).item()
-        )
+        scores.append((2 * precision * recall / (precision + recall).clamp_min(1e-12)).item())
 
-    return sum(weight * score for weight, score in zip(thresholds, scores)) / sum(
-        thresholds
-    )
+    return sum(weight * score for weight, score in zip(thresholds, scores)) / sum(thresholds)
 
 
 def normal_metrics_dict(
@@ -165,9 +140,7 @@ def _compute_point_local_metrics(
         gt_points_masked = gt_points[valid_mask]
         pred_points_masked_lr = pred_points[lr_index][valid_mask_lr]
         gt_points_masked_lr = gt_points[lr_index][valid_mask_lr]
-        diameter = (
-            gt_points_masked.max(dim=0).values - gt_points_masked.min(dim=0).values
-        ).max()
+        diameter = (gt_points_masked.max(dim=0).values - gt_points_masked.min(dim=0).values).max()
         scale, shift = align_points_scale_xyz_shift(
             pred_points_masked_lr,
             gt_points_masked_lr,
@@ -200,16 +173,12 @@ def compute_metrics(
     mask = gt["depth_mask"]
     gt_depth = gt["depth"]
     gt_points = gt["points"]
-    pred_depth = pred["depth_affine_invariant"]
-    pred_points = pred["points_affine_invariant"]
-    _, lr_mask, lr_index = mask_aware_nearest_resize(
-        None, mask, (64, 64), return_index=True
-    )
+    pred_depth = pred["depth_scale_invariant"]
+    pred_points = pred["points_scale_invariant"]
+    lr_mask, lr_index = utils3d.pt.masked_nearest_resize(mask=mask, size=(64, 64), return_index=True)
 
     gt_depth_lr = gt_depth[lr_index][lr_mask]
-    depth_scale, depth_shift = align_depth_affine(
-        pred_depth[lr_index][lr_mask], gt_depth_lr, 1 / gt_depth_lr
-    )
+    depth_scale, depth_shift = align_depth_affine(pred_depth[lr_index][lr_mask], gt_depth_lr, 1 / gt_depth_lr)
     aligned_depth = pred_depth * depth_scale + depth_shift
 
     gt_points_lr = gt_points[lr_index][lr_mask]
@@ -220,9 +189,7 @@ def compute_metrics(
     )
     aligned_points = pred_points * point_scale + point_shift
 
-    point_metrics = {
-        "affine_invariant": point_metrics_dict(aligned_points[mask], gt_points[mask])
-    }
+    point_metrics = {"affine_invariant": point_metrics_dict(aligned_points[mask], gt_points[mask])}
     if gt.get("segmentation_mask") is not None and gt.get("segmentation_labels"):
         local_metrics = _compute_point_local_metrics(
             pred_points,
@@ -236,24 +203,17 @@ def compute_metrics(
         if local_metrics is not None:
             point_metrics["local"] = local_metrics
     if gt["has_clean_normal"]:
-        point_metrics["normal"] = point_normal_metrics_dict(
-            pred_points, gt_points, mask
-        )
+        point_metrics["normal"] = point_normal_metrics_dict(pred_points, gt_points, mask)
 
-    depth_metrics = {
-        "affine_invariant": depth_metrics_dict(aligned_depth[mask], gt_depth[mask])
-    }
+    depth_metrics = {"affine_invariant": depth_metrics_dict(aligned_depth[mask], gt_depth[mask])}
     if gt["has_sharp_boundary"]:
-        depth_metrics["boundary_f1"] = boundary_f1(
-            aligned_depth, gt_depth, mask, radius=1
-        )
+        # No need to align scale, boundary_f1 is invariant to it
+        depth_metrics["boundary_f1"] = boundary_f1(pred_depth, gt_depth, mask, radius=1)
 
-    pred_fov_x, _ = intrinsics_to_fov(pred["intrinsics"])
-    gt_fov_x, _ = intrinsics_to_fov(gt["intrinsics"])
+    pred_fov_x, _ = utils3d.pt.intrinsics_to_fov(pred["intrinsics"])
+    gt_fov_x, _ = utils3d.pt.intrinsics_to_fov(gt["intrinsics"])
     fov_x_error = torch.rad2deg(pred_fov_x - gt_fov_x)
-    focal_x_relative_error = (
-        pred["intrinsics"][..., 0, 0] - gt["intrinsics"][..., 0, 0]
-    ) / gt["intrinsics"][..., 0, 0]
+    focal_x_relative_error = (pred["intrinsics"][..., 0, 0] - gt["intrinsics"][..., 0, 0]) / gt["intrinsics"][..., 0, 0]
 
     return {
         "point": point_metrics,

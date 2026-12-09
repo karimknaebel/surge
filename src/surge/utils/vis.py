@@ -1,9 +1,9 @@
-# adjusted from https://github.com/microsoft/MoGe/blob/07444410f1e33f402353b99d6ccd26bd31e469e8/moge/utils/vis.py
-
 import matplotlib
 import numpy as np
 
 
+# Based on MoGe's depth colorization.
+# https://github.com/microsoft/MoGe/blob/07444410f1e33f402353b99d6ccd26bd31e469e8/moge/utils/vis.py#L7-L18
 def colorize_depth(
     depth: np.ndarray,
     mask: np.ndarray = None,
@@ -23,6 +23,8 @@ def colorize_depth(
     return colored
 
 
+# Based on MoGe's normal colorization.
+# https://github.com/microsoft/MoGe/blob/74fbce054ebed49800de42d0ad0e83495065719a/moge/utils/vis.py#L50-L55
 def colorize_normal(normal: np.ndarray, mask: np.ndarray = None) -> np.ndarray:
     if mask is not None:
         normal = np.where(mask[..., None], normal, 0)

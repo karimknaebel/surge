@@ -12,7 +12,7 @@ import torch
 import utils3d
 from tqdm import tqdm
 
-import surge.utils.vis
+from surge import SurGe
 from surge.inference import (
     DEFAULT_CHECKPOINT,
     IMAGE_SUFFIXES,
@@ -21,12 +21,13 @@ from surge.inference import (
     TRIMESH_UV_SCALE,
     build_mesh,
     infer_image,
+    parse_forward_output_area,
     point_cloud_from_result,
     resize_to_max_size,
 )
 from surge.utils.background import apply_background_filters
-from surge import SurGe
 from surge.utils.io import read_image, save_glb, save_ply
+from surge.utils.vis import colorize_depth, colorize_normal
 
 try:
     import rerun as rr
@@ -39,19 +40,9 @@ torch.backends.cuda.matmul.fp32_precision = "tf32"
 torch.backends.cudnn.fp32_precision = "tf32"
 
 
-def parse_tokens(value: str) -> int | str:
-    if value in {"min", "max"}:
-        return value
-    return int(value)
-
-
 def collect_image_paths(input_path: Path) -> list[Path]:
     if input_path.is_dir():
-        return sorted(
-            p
-            for p in input_path.rglob("*")
-            if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES
-        )
+        return sorted(p for p in input_path.rglob("*") if p.is_file() and p.suffix.lower() in IMAGE_SUFFIXES)
     return [input_path]
 
 
@@ -72,7 +63,7 @@ def save_maps(save_path: Path, result: dict[str, np.ndarray]) -> None:
     cv2.imwrite(str(save_path / "image.png"), cv2.cvtColor(image, cv2.COLOR_RGB2BGR))
     cv2.imwrite(
         str(save_path / "depth_colorized.png"),
-        cv2.cvtColor(surge.utils.vis.colorize_depth(depth, mask), cv2.COLOR_RGB2BGR),
+        cv2.cvtColor(colorize_depth(depth, mask), cv2.COLOR_RGB2BGR),
     )
     cv2.imwrite(
         str(save_path / "point_map.exr"),
@@ -85,14 +76,12 @@ def save_maps(save_path: Path, result: dict[str, np.ndarray]) -> None:
     cv2.imwrite(
         str(save_path / "point_normal_map.png"),
         cv2.cvtColor(
-            surge.utils.vis.colorize_normal(normal, normal_mask),
+            colorize_normal(normal, normal_mask),
             cv2.COLOR_RGB2BGR,
         ),
     )
 
-    (save_path / "intrinsics.json").write_text(
-        json.dumps(result["intrinsics"].tolist()) + "\n"
-    )
+    (save_path / "intrinsics.json").write_text(json.dumps(result["intrinsics"].tolist()) + "\n")
     fov_x, fov_y = utils3d.np.intrinsics_to_fov(result["intrinsics"])
     (save_path / "fov.json").write_text(
         json.dumps(
@@ -125,7 +114,7 @@ def log_rerun(
     normal = result["normal"]
     mask = result["mask"]
     normal_mask = mask & result["normal_mask"]
-    normal_colors = surge.utils.vis.colorize_normal(normal, normal_mask)
+    normal_colors = colorize_normal(normal, normal_mask)
 
     rr.log("metadata/input", rr.TextDocument(str(image_path)))
     rr.log("image/rgb", rr.Image(image))
@@ -150,8 +139,7 @@ def log_rerun(
             vertex_positions=trimesh_vertices * RDF_RUB_SCALE,
             triangle_indices=faces,
             vertex_normals=trimesh_vertex_normals * RDF_RUB_SCALE,
-            vertex_texcoords=(trimesh_vertex_uvs - TRIMESH_UV_OFFSET)
-            * TRIMESH_UV_SCALE,
+            vertex_texcoords=(trimesh_vertex_uvs - TRIMESH_UV_OFFSET) * TRIMESH_UV_SCALE,
             albedo_texture=image,
         ),
     )
@@ -167,7 +155,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--checkpoint",
         default=DEFAULT_CHECKPOINT,
-        help="Path to a SurGe checkpoint.",
+        help="Trainloop weight file, Hugging Face model directory, or Hub ID.",
     )
     parser.add_argument(
         "--output-dir",
@@ -187,10 +175,11 @@ def parse_args() -> argparse.Namespace:
         help="Known horizontal field of view in degrees. If omitted, SurGe estimates it.",
     )
     parser.add_argument(
-        "--tokens",
-        type=parse_tokens,
+        "--forward-output-area",
+        type=parse_forward_output_area,
         default="max",
-        help='Number of inference tokens, or "min"/"max".',
+        metavar="PIXELS|min|max",
+        help="Approximate forward-pass area in pixels, or a training range endpoint (default: %(default)s).",
     )
     parser.add_argument(
         "--max-size",
@@ -330,9 +319,7 @@ def main() -> None:
         else torch.accelerator.current_accelerator() or torch.device("cpu")
     )
     args.rerun = wants_rerun(args)
-    if not any(
-        [args.save_maps, args.save_glb, args.save_ply, args.show_mesh, args.rerun]
-    ):
+    if not any([args.save_maps, args.save_glb, args.save_ply, args.show_mesh, args.rerun]):
         args.save_glb = True
 
     input_path = args.input
@@ -352,11 +339,9 @@ def main() -> None:
             static=True,
         )
 
-    model = SurGe.from_pretrained(args.checkpoint).eval().to(device)
+    model = SurGe.from_pretrained(args.checkpoint).to(device)
 
-    for index, image_path in enumerate(
-        tqdm(image_paths, desc="Inference", unit="image")
-    ):
+    for index, image_path in enumerate(tqdm(image_paths, desc="Inference", unit="image")):
         with torch.autocast(
             device_type=device.type,
             dtype=torch.float16,
@@ -366,7 +351,7 @@ def main() -> None:
                 model=model,
                 image=resize_to_max_size(read_image(image_path), args.max_size),
                 device=device,
-                num_tokens=args.tokens,
+                forward_output_area=args.forward_output_area,
                 resize_output=not args.native_output,
                 force_projection=not args.no_reproject,
                 fov_x=args.horizontal_fov,
@@ -414,9 +399,7 @@ def main() -> None:
             )
 
         if args.save_ply:
-            point_cloud_vertices, point_cloud_colors, point_cloud_normals = (
-                point_cloud_from_result(result)
-            )
+            point_cloud_vertices, point_cloud_colors, point_cloud_normals = point_cloud_from_result(result)
             save_ply(
                 save_path / "point_cloud.ply",
                 point_cloud_vertices,

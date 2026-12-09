@@ -23,9 +23,7 @@ class DINOv3Encoder(BaseEncoder):
         frozen: bool = False,
         **kwargs,
     ):
-        _backbone = torch.hub.load(
-            "facebookresearch/dinov3", backbone, verbose=False, pretrained=pretrained
-        )
+        _backbone = torch.hub.load("facebookresearch/dinov3", backbone, verbose=False, pretrained=pretrained)
         super().__init__(
             image_mean=[0.485, 0.456, 0.406],
             image_std=[0.229, 0.224, 0.225],
@@ -53,9 +51,7 @@ class DINOv3Encoder(BaseEncoder):
         for i in range(len(self.backbone.blocks)):
             self.backbone.blocks[i] = checkpoint_wrapper(self.backbone.blocks[i])
 
-    def forward_backbone(
-        self, image: torch.Tensor, intermediate_layers: int | list[int]
-    ):
+    def forward_backbone(self, image: torch.Tensor, intermediate_layers: int | list[int]):
         with torch.no_grad() if self.frozen else nullcontext():
             features = self.backbone.get_intermediate_layers(
                 image,

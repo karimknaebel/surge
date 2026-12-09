@@ -7,12 +7,22 @@ from pathlib import Path
 import torch
 
 
-def collect_metadata(device: torch.device) -> dict:
+def collect_metadata(device: torch.device, *, include_git: bool = True) -> dict:
     gpu = None
     if device.type == "cuda":
         if device.index is None:
             device = torch.device("cuda", torch.cuda.current_device())
         gpu = torch.cuda.get_device_name(device)
+
+    metadata = {
+        "started_at": datetime.now().astimezone().replace(microsecond=0).isoformat(),
+        "hostname": socket.gethostname(),
+        "device": str(device),
+        "gpu": gpu,
+        "command": list(sys.orig_argv),
+    }
+    if not include_git:
+        return metadata
 
     commit = dirty = None
     try:
@@ -32,11 +42,5 @@ def collect_metadata(device: torch.device) -> dict:
     except (OSError, subprocess.SubprocessError):
         pass
 
-    return {
-        "started_at": datetime.now().astimezone().replace(microsecond=0).isoformat(),
-        "hostname": socket.gethostname(),
-        "device": str(device),
-        "gpu": gpu,
-        "command": list(sys.orig_argv),
-        "git": {"commit": commit, "dirty": dirty},
-    }
+    metadata["git"] = {"commit": commit, "dirty": dirty}
+    return metadata

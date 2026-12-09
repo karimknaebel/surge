@@ -70,23 +70,17 @@ def _forward_kernel(
     normalizer = tl.full((TH * TW,), 0, tl.float32)
     acc = tl.full((TH * TW, D), 0, tl.float32)
     for start in range(0, (TH + KH - 1) * (TW + KW - 1), BLOCK_N):
-        qi, ki, valid_q, valid_k, mask = _coordinates(
-            H, W, KH, KW, TH, TW, BLOCK_N, start
-        )
+        qi, ki, valid_q, valid_k, mask = _coordinates(H, W, KH, KW, TH, TW, BLOCK_N, start)
         ko = ((batch * H * W + ki[:, None]) * HEADS + head) * D + d[None, :]
         k = tl.load(K + ko, valid_k[:, None], 0)
         v = tl.load(V + ko, valid_k[:, None], 0)
-        scores = tl.dot(q, tl.trans(k), input_precision=INPUT_PRECISION) * (
-            SCALE * 1.4426950408889634
-        )
+        scores = tl.dot(q, tl.trans(k), input_precision=INPUT_PRECISION) * (SCALE * 1.4426950408889634)
         scores = tl.where(mask, scores, float("-inf"))
         new_maximum = tl.maximum(maximum, tl.max(scores, 1))
         safe_maximum = tl.where(new_maximum == float("-inf"), 0, new_maximum)
         alpha = tl.exp2(maximum - safe_maximum)
         p = tl.exp2(scores - safe_maximum[:, None])
-        acc = acc * alpha[:, None] + tl.dot(
-            p.to(q.dtype), v, input_precision=INPUT_PRECISION
-        )
+        acc = acc * alpha[:, None] + tl.dot(p.to(q.dtype), v, input_precision=INPUT_PRECISION)
         normalizer = normalizer * alpha + tl.sum(p, 1)
         maximum = new_maximum
     tl.store(O + qo, acc / normalizer[:, None], valid_q[:, None])
@@ -128,15 +122,11 @@ def _backward_kernel(
     delta = tl.sum(o.to(tl.float32) * do.to(tl.float32), 1)
     dq = tl.full((TH * TW, D), 0, tl.float32)
     for start in range(0, (TH + KH - 1) * (TW + KW - 1), BLOCK_N):
-        qi, ki, valid_q, valid_k, mask = _coordinates(
-            H, W, KH, KW, TH, TW, BLOCK_N, start
-        )
+        qi, ki, valid_q, valid_k, mask = _coordinates(H, W, KH, KW, TH, TW, BLOCK_N, start)
         ko = ((batch * H * W + ki[:, None]) * HEADS + head) * D + d[None, :]
         k = tl.load(K + ko, valid_k[:, None], 0)
         v = tl.load(V + ko, valid_k[:, None], 0)
-        scores = tl.dot(q, tl.trans(k), input_precision=INPUT_PRECISION) * (
-            SCALE * 1.4426950408889634
-        )
+        scores = tl.dot(q, tl.trans(k), input_precision=INPUT_PRECISION) * (SCALE * 1.4426950408889634)
         p = tl.where(mask & valid_q[:, None], tl.exp2(scores - l[:, None]), 0.0)
         dp = tl.dot(do, tl.trans(v), input_precision=INPUT_PRECISION)
         ds = (p * (dp - delta[:, None]) * SCALE).to(q.dtype)
@@ -179,9 +169,7 @@ def _launch_configs(dtype, dim, kh, kw):
         return _CONFIGS[dtype, dim, kh]
     if dtype == torch.float32:
         return (4, 4, 32, 4), (4, 4, 32, 4)
-    return (
-        ((8, 8, 32, 4), (8, 8, 32, 4)) if dim == 128 else ((8, 8, 64, 4), (8, 8, 64, 4))
-    )
+    return ((8, 8, 32, 4), (8, 8, 32, 4)) if dim == 128 else ((8, 8, 64, 4), (8, 8, 64, 4))
 
 
 @torch.library.custom_op("surge::neighborhood_attention2d_forward", mutates_args=())

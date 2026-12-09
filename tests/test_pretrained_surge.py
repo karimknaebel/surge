@@ -1,38 +1,84 @@
+import json
+
 import pytest
 import torch
+import torch.nn.functional as F
+import utils3d
 
 from surge import SurGe
 
 
+@pytest.mark.parametrize("remap", ["exp", "linear"])
+@pytest.mark.parametrize("fov_x", [None, torch.tensor([55.0, 70.0])])
+def test_infer_resizes_logits_after_camera_fit(remap, fov_x):
+    model = SurGe(
+        encoder={"type": "torch.nn.Linear", "in_features": 1, "out_features": 1},
+        remap_output=remap,
+        trained_output_area_range=(16**2, 32 * 48),
+    )
+    y, x = torch.meshgrid(torch.linspace(-1, 1, 32), torch.linspace(-1, 1, 48), indexing="ij")
+    logits = torch.stack((x, y, 0.5 + x.square() + y.square()))
+    logits = torch.stack((logits, logits * 0.8))
+
+    def forward(image, *, output_size, head_autocast_dtype, return_points_raw):
+        assert output_size == (32, 48)
+        output = {"points": model._remap_points(logits.movedim(1, -1))}
+        if return_points_raw:
+            output["points_raw"] = logits
+        return output
+
+    image = torch.zeros(2, 3, 43, 67)
+    kwargs = {"_model": forward, "fov_x": fov_x}
+    native = model.infer(image, forward_output_area=32 * 48, resize_output=False, return_native_points=True, **kwargs)
+    shift = (native["depth"] - native["native_points"][..., 2])[:, :1, :1]
+    resized = model._remap_points(F.interpolate(logits, (43, 67), mode="bilinear", align_corners=False).movedim(1, -1))
+    expected_depth = resized[..., 2] + shift
+    for project in (False, True):
+        out = model.infer(image, force_projection=project, **kwargs)
+        torch.testing.assert_close(out["intrinsics"], native["intrinsics"], rtol=0, atol=0)
+        torch.testing.assert_close(out["depth"], expected_depth)
+        if project:
+            expected_points = utils3d.pt.depth_map_to_point_map(expected_depth, intrinsics=native["intrinsics"])
+        else:
+            expected_points = torch.cat((resized[..., :2], expected_depth[..., None]), dim=-1)
+        torch.testing.assert_close(out["points"], expected_points)
+
+
 @pytest.mark.parametrize("model_name", ["karimknaebel/surge-large"])
 def test_pretrained(model_name: str):
-    SurGe.from_pretrained(model_name, strict=True)
+    assert not SurGe.from_pretrained(model_name).training
 
 
-@pytest.mark.parametrize("model_name", ["karimknaebel/surge-large"])
+def test_legacy_token_range(tmp_path):
+    SurGe(encoder={"type": "torch.nn.Linear", "in_features": 1, "out_features": 1}).save_pretrained(tmp_path)
+    config_path = tmp_path / "config.json"
+    config = json.loads(config_path.read_text())
+    del config["trained_output_area_range"]
+    config["num_tokens_range"] = [16, 48]
+    config_path.write_text(json.dumps(config))
+
+    assert SurGe.from_pretrained(tmp_path).trained_output_area_range == (4096, 12288)
+
+
 @pytest.mark.parametrize(
     "device",
     [
         pytest.param(
             "cuda",
-            marks=pytest.mark.skipif(
-                not torch.cuda.is_available(), reason="requires CUDA"
-            ),
+            marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA"),
         ),
         pytest.param(
             "mps",
-            marks=pytest.mark.skipif(
-                not torch.backends.mps.is_available(), reason="requires MPS"
-            ),
+            marks=pytest.mark.skipif(not torch.backends.mps.is_available(), reason="requires MPS"),
         ),
     ],
 )
-def test_infer(model_name: str, device: str):
-    model = SurGe.from_pretrained(model_name, strict=True).eval().to(device)
+def test_infer(device: str):
+    model = SurGe.from_pretrained("karimknaebel/surge-large").to(device)
     y, x = torch.meshgrid(torch.arange(512), torch.arange(512), indexing="ij")
     image = torch.stack((x / 511, y / 511, ((x // 64 + y // 64) % 2).float()))[None]
 
-    out = model.infer(image, num_tokens="min")
+    out = model.infer(image, forward_output_area="min")
     assert out["points"].shape == (1, 512, 512, 3)
     assert torch.isfinite(out["points"]).all()
     indices = torch.linspace(0, 511, 8, device=device).round().long()

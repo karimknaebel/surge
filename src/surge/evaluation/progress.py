@@ -17,9 +17,7 @@ from rich.text import Text
 
 
 def _duration(seconds: float | None) -> str:
-    return (
-        str(timedelta(seconds=max(0, int(seconds)))) if seconds is not None else "--:--"
-    )
+    return str(timedelta(seconds=max(0, int(seconds)))) if seconds is not None else "--:--"
 
 
 class _SpeedColumn(ProgressColumn):
@@ -73,7 +71,9 @@ class EvaluationProgress(Progress):
     def _log_dataset(self, task: Task) -> None:
         total = int(task.total) if task.total is not None else "?"
         elapsed = task.finished_time if task.finished else task.elapsed
-        message = f"{task.description}: {int(task.completed)}/{total} {task.fields['state']}; elapsed {_duration(elapsed)}"
+        message = (
+            f"{task.description}: {int(task.completed)}/{total} {task.fields['state']}; elapsed {_duration(elapsed)}"
+        )
         speed = task.speed
         if task.fields["state"] == "running" and speed is not None:
             message += f"; {speed:.2f} img/s; ETA {_duration(task.time_remaining)}"
@@ -91,9 +91,7 @@ class EvaluationProgress(Progress):
         except BaseException as error:
             self.update(
                 task_id,
-                state="interrupted"
-                if isinstance(error, KeyboardInterrupt)
-                else "failed",
+                state="interrupted" if isinstance(error, KeyboardInterrupt) else "failed",
             )
             raise
         else:
@@ -112,11 +110,7 @@ class EvaluationProgress(Progress):
     def advance_sample(self, task: Task) -> None:
         self.advance(task.id)
         now = self.get_time()
-        if (
-            self.disable
-            and task.completed < task.total
-            and now - self._last_log >= self.log_interval
-        ):
+        if self.disable and task.completed < task.total and now - self._last_log >= self.log_interval:
             self._log_dataset(task)
             self._last_log = now
 

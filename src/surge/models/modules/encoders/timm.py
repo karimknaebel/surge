@@ -39,9 +39,7 @@ class TimmEncoder(BaseEncoder):
     def enable_gradient_checkpointing(self):
         self.backbone.set_grad_checkpointing(True)
 
-    def forward_backbone(
-        self, image: torch.Tensor, intermediate_layers: int | list[int]
-    ):
+    def forward_backbone(self, image: torch.Tensor, intermediate_layers: int | list[int]):
         features = self.backbone.forward_intermediates(
             image,
             indices=intermediate_layers,
