@@ -2,9 +2,27 @@
 #include <metal_simdgroup_matrix>
 using namespace metal;
 
-constant int NW = 8 + KW - 1;
-constant int NH = TH + KH - 1;
-constant int N = ((NH * NW + 31) / 32) * 32;
+// Each lane owns two adjacent columns of an Apple SIMD-group 8x8 matrix.
+inline int2 matrix_coords(uint lane) {
+    return int2(((lane >> 2) & 4) + ((lane >> 1) & 3), ((lane >> 1) & 4) + ((lane & 1) << 1));
+}
+
+template <bool transpose, typename Scalar>
+inline simdgroup_matrix<S, 8, 8> load_block(const device Scalar* src, constant long* strides,
+                                           int2 rc, int width, int channel) {
+    simdgroup_matrix<S, 8, 8> block;
+    if constexpr (DIRECT_LOAD) {
+        simdgroup_load(block, src + channel, strides[2], ulong2(0), transpose);
+    } else {
+        // BF16 needs conversion to float. Narrow rows and strided channels need individual loads.
+        for (int t = 0; t < 2; ++t) {
+            int x = min(transpose ? rc.y + t : rc.x, width - 1);
+            int d = transpose ? rc.x : rc.y + t;
+            block.thread_elements()[t] = src[x * strides[2] + (channel + d) * strides[4]];
+        }
+    }
+    return block;
+}
 
 kernel void attention(
     device const T* q,
@@ -19,111 +37,74 @@ kernel void attention(
     constant long* ks,
     constant long* vs,
     uint3 group [[threadgroup_position_in_grid]],
-    uint tid [[thread_index_in_threadgroup]],
-    uint simd [[simdgroup_index_in_threadgroup]],
     uint lane [[thread_index_in_simdgroup]]) {
-    const int x = group.x * 8, y = group.y * TH;
+    // Eight neighboring queries cover KW + 7 columns, in groups of eight.
+    constexpr int tiles = (KW + 7 + 7) / 8;
+    constexpr int blocks = KH * tiles;
+    const int x = group.x * 8, y = group.y;
     const int batch = group.z / heads, head = group.z % heads;
-    const int sy = clamp(y - KH / 2, 0, max(int(h) - NH, 0));
-    const int sx = clamp(x - KW / 2, 0, max(int(w) - NW, 0));
-    threadgroup S queries[TH * 8 * D];
-    threadgroup S kv[32 * D];
-    threadgroup float scores[TH * 8 * N];
+    const int sy = clamp(y - KH / 2, 0, int(h) - KH);
+    const int sx = clamp(x - KW / 2, 0, max(0, int(w) - tiles * 8));
+    const int2 rc = matrix_coords(lane);
+    const int qx = min(x + rc.x, int(w) - 1);
+    const int wx = clamp(qx - KW / 2, 0, int(w) - KW) - sx;
+    q += batch * qs[0] + y * qs[1] + qx * qs[2] + head * qs[3];
+    k += batch * ks[0] + sy * ks[1] + sx * ks[2] + head * ks[3];
+    v += batch * vs[0] + sy * vs[1] + sx * vs[2] + head * vs[3];
 
-    for (int i = tid; i < TH * 8 * D; i += 128) {
-        const int row = i / D, d = i % D;
-        queries[i] = x + row % 8 < w && y + row / 8 < h
-            ? float(q[batch * qs[0] + (y + row / 8) * qs[1] + (x + row % 8) * qs[2]
-                                              + head * qs[3] + d * qs[4]]) : 0.0f;
+    simdgroup_matrix<S, 8, 8> query[D / 8];
+    const long stride = DIRECT_LOAD ? 1 : qs[4];
+    for (int d = 0; d < D / 8; ++d) {
+        query[d].thread_elements()[0] = q[(8 * d + rc.y) * stride];
+        query[d].thread_elements()[1] = q[(8 * d + rc.y + 1) * stride];
     }
-    for (int start = 0; start < N; start += 32) {
-        for (int i = tid; i < 32 * D; i += 128) {
-            const int n = start + i / D, d = i % D;
-            const int ky = sy + n / NW, kx = sx + n % NW;
-            kv[i] = n < NH * NW && ky < h && kx < w ? float(k[batch * ks[0] + ky * ks[1] + kx * ks[2]
-                                                        + head * ks[3] + d * ks[4]]) : 0.0f;
+    float2 scores[blocks];
+    float maximum = -INFINITY;
+    for (int j = 0; j < blocks; ++j) {
+        simdgroup_float8x8 dot(0.f);
+        int col = min((j % tiles) * 8, max(0, int(w) - 8));
+        const device T* keys = k + (j / tiles) * ks[1] + col * ks[2];
+        for (int d = 0; d < D / 8; ++d) {
+            auto key = load_block<true>(keys, ks, rc, int(w), d * 8);
+            simdgroup_multiply_accumulate(dot, query[d], key, dot);
         }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        for (int row = 0; row < TH; ++row) {
-            simdgroup_float8x8 dot(0.0f);
-            for (int d = 0; d < D; d += 8) {
-                simdgroup_matrix<S, 8, 8> a, b;
-                simdgroup_load(a, queries + row * 8 * D + d, D);
-                simdgroup_load(b, kv + simd * 8 * D + d, D, ulong2(0), true);
-                simdgroup_multiply_accumulate(dot, a, b, dot);
-            }
-            simdgroup_store(dot, scores + row * 8 * N + start + simd * 8, N);
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
+        // Narrow images may need overlapping loads. Count each key once.
+        int2 cols = col + rc.y + int2(0, 1);
+        bool2 valid = (cols >= (j % tiles) * 8) & (uint2(cols - wx) < uint(KW));
+        float2 s = float2(dot.thread_elements()[0], dot.thread_elements()[1]) * scale;
+        scores[j] = select(float2(-INFINITY), s, valid);
+        maximum = max(maximum, max(scores[j].x, scores[j].y));
     }
 
-    // Probabilities stay in threadgroup memory between the two matrix products.
-    for (int row = simd; row < TH * 8; row += 4) {
-        const int wx = clamp(x + row % 8 - KW / 2, 0, int(w) - KW);
-        const int wy = clamp(y + row / 8 - KH / 2, 0, int(h) - KH);
-        float maximum = -INFINITY;
-        for (int n = lane; n < N; n += 32) {
-            const int ky = sy + n / NW, kx = sx + n % NW;
-            const float value = ky >= wy && ky < wy + KH && kx >= wx && kx < wx + KW
-                ? scores[row * N + n] * scale : -INFINITY;
-            scores[row * N + n] = value;
-            maximum = max(maximum, value);
-        }
-        maximum = simd_max(maximum);
-        float denominator = 0.0f;
-        for (int n = lane; n < N; n += 32) {
-            const float p = exp(scores[row * N + n] - maximum);
-            scores[row * N + n] = p;
-            denominator += p;
-        }
-        denominator = simd_sum(denominator);
-        for (int n = lane; n < N; n += 32) {
-            scores[row * N + n] /= denominator;
-        }
+    // Lane bits 0 and 3 select the four pairs in one row.
+    maximum = max(maximum, simd_shuffle_xor(maximum, 1));
+    maximum = max(maximum, simd_shuffle_xor(maximum, 8));
+    float sum = 0;
+    for (int j = 0; j < blocks; ++j) {
+        scores[j] = exp(scores[j] - maximum);
+        sum += scores[j].x + scores[j].y;
     }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
+    sum += simd_shuffle_xor(sum, 1);
+    sum += simd_shuffle_xor(sum, 8);
 
-    simdgroup_float8x8 acc[TH * ((D + 31) / 32)];
-    for (int j = 0; j < TH * ((D + 31) / 32); ++j) {
-        acc[j] = simdgroup_float8x8(0.0f);
-    }
-    for (int start = 0; start < N; start += 32) {
-        for (int i = tid; i < 32 * D; i += 128) {
-            const int n = start + i / D, d = i % D;
-            const int ky = sy + n / NW, kx = sx + n % NW;
-            kv[i] = n < NH * NW && ky < h && kx < w ? float(v[batch * vs[0] + ky * vs[1] + kx * vs[2]
-                                                        + head * vs[3] + d * vs[4]]) : 0.0f;
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        for (int j = 0; j < TH * ((D + 31) / 32); ++j) {
-            const int d = (j % ((D + 31) / 32)) * 32 + simd * 8;
-            const int row = j / ((D + 31) / 32);
-            if (d < D) {
-                for (int n = 0; n < 32; n += 8) {
-                    simdgroup_float8x8 a;
-                    simdgroup_matrix<S, 8, 8> b;
-                    simdgroup_load(a, scores + row * 8 * N + start + n, N);
-                    simdgroup_load(b, kv + n * D + d, D);
-                    simdgroup_multiply_accumulate(acc[j], a, b, acc[j]);
-                }
-            }
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
-    // Reuse K/V staging memory for FP32 output before converting to the input dtype.
-    for (int j = 0; j < TH * ((D + 31) / 32); ++j) {
-        const int d = (j % ((D + 31) / 32)) * 32 + simd * 8;
-        const int row = j / ((D + 31) / 32);
-        if (d < D) {
-            simdgroup_store(acc[j], reinterpret_cast<threadgroup float*>(kv) + row * 8 * D + d, D);
+    simdgroup_float8x8 acc[D / 8];
+    for (int d = 0; d < D / 8; ++d) acc[d] = simdgroup_float8x8(0.f);
+    for (int j = 0; j < blocks; ++j) {
+        simdgroup_float8x8 p;
+        p.thread_elements()[0] = scores[j].x / sum;
+        p.thread_elements()[1] = scores[j].y / sum;
+        int col = min((j % tiles) * 8, max(0, int(w) - 8));
+        const device T* values = v + (j / tiles) * vs[1] + col * vs[2];
+        for (int d = 0; d < D / 8; ++d) {
+            auto value = load_block<false>(values, vs, rc, int(w), d * 8);
+            simdgroup_multiply_accumulate(acc[d], p, value, acc[d]);
         }
     }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (int i = tid; i < TH * 8 * D; i += 128) {
-        const int row = i / D, d = i % D;
-        if (x + row % 8 < w && y + row / 8 < h) {
-            out[((batch * h * w + (y + row / 8) * w + x + row % 8) * heads + head) * D + d]
-                = T(reinterpret_cast<threadgroup float*>(kv)[i]);
+    if (x + rc.x < w) {
+        out += (((batch * h + y) * w + qx) * heads + head) * D + rc.y;
+        for (int d = 0; d < D / 8; ++d) {
+            out[8 * d] = T(acc[d].thread_elements()[0]);
+            out[8 * d + 1] = T(acc[d].thread_elements()[1]);
         }
     }
 }
