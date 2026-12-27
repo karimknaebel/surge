@@ -21,6 +21,13 @@ TRIMESH_UV_SCALE = np.array([1, -1], dtype=np.float32)
 TRIMESH_UV_OFFSET = np.array([0, 1], dtype=np.float32)
 
 
+def add_precision_args(parser: argparse.ArgumentParser) -> None:
+    precision = parser.add_mutually_exclusive_group()
+    precision.add_argument("--fp16", action="store_true", help="Use FP16 mixed precision for inference.")
+    precision.add_argument("--fp32", dest="fp16", action="store_false", help="Disable FP16 autocast (default).")
+    parser.set_defaults(fp16=False)
+
+
 def parse_forward_output_area(value: str) -> int | Literal["min", "max"]:
     if value in ("min", "max"):
         return value

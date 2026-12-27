@@ -19,6 +19,7 @@ from surge.inference import (
     RDF_RUB_SCALE,
     TRIMESH_UV_OFFSET,
     TRIMESH_UV_SCALE,
+    add_precision_args,
     build_mesh,
     infer_image,
     parse_forward_output_area,
@@ -197,11 +198,7 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Keep the raw point map instead of reprojecting depth through the camera intrinsics.",
     )
-    parser.add_argument(
-        "--fp16",
-        action="store_true",
-        help="Use fp16 autocast for inference.",
-    )
+    add_precision_args(parser)
     parser.add_argument(
         "--unit-scale",
         action="store_true",

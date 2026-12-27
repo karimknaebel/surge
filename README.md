@@ -6,6 +6,7 @@
 
 ## 📢 News
 
+- 2026-12-28: Added [standalone Swift and Metal inference](apple/README.md) for macOS and iOS.
 - 2026-12-10: Training code released.
 - 2026-11-09: Replaced NATTEN with [custom Triton and Metal kernels](src/surge/ops) for Neighborhood Attention.
 - 2026-09-25: Accepted to [NeurIPS 2026](https://neurips.cc/Conferences/2026).
@@ -82,6 +83,8 @@ uv run surge-infer path/to/images --save-maps --save-glb --save-ply
 
 Use `--forward-output-area min` for faster inference or `surge-infer --help` for all options.
 For interactive viewing, use `--show-mesh` to open the reconstructed mesh with trimesh, or `--rerun` to log the inference results to a Rerun viewer.
+
+For inference on macOS and iOS without Python or PyTorch, see the [Swift package and Mac CLI](apple/README.md).
 
 ### 🖥️ Gradio App
 

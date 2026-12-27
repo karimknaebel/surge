@@ -1,0 +1,1 @@
+../../../src/surge/ops/_neighborhood_attention_metal.metal

@@ -10,7 +10,7 @@ import torch
 from trainloop.utils import key_average
 
 from surge import SurGe
-from surge.inference import DEFAULT_CHECKPOINT, parse_forward_output_area, predict_sample
+from surge.inference import DEFAULT_CHECKPOINT, add_precision_args, parse_forward_output_area, predict_sample
 from surge.utils.metadata import collect_metadata
 
 from .dataloader import EvalDataLoaderPipeline
@@ -48,7 +48,7 @@ def parse_args() -> argparse.Namespace:
         "--device",
         help="Torch inference device. Defaults to the PyTorch build's accelerator, or CPU.",
     )
-    parser.add_argument("--fp16", action="store_true", help="Use float16 autocast for inference.")
+    add_precision_args(parser)
     return parser.parse_args()
 
 

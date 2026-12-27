@@ -409,3 +409,7 @@ FodyWeavers.xsd
 /eval_output/*
 !/eval_output/surge-large.d9de0808.json
 /data
+
+# Swift Package Manager
+/.build/
+/.swiftpm/
