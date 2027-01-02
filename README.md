@@ -1,10 +1,31 @@
-# 🌊 SurGe: Improved Surface Geometry in Point Maps
+<h1 align="center">SurGe: Improved Surface Geometry in&nbsp;Point&nbsp;Maps</h1>
 
-[[`Paper`](https://karimknaebel.com/papers/surge.pdf)] [[`arXiv`](https://arxiv.org/abs/2605.31577)] [[`Project Page`](http://vision.rwth-aachen.de/surge)] [[`Weights`](https://huggingface.co/karimknaebel/surge-large/tree/main)] [[`Demo`](https://huggingface.co/spaces/karimknaebel/surge)] [[`BibTeX`](#-Citation)]
+<p align="center">
+  <strong>NeurIPS&nbsp;2026</strong> &nbsp;&nbsp;
+  <a href="https://karimknaebel.com/papers/surge.pdf">Paper</a> &nbsp;&nbsp;
+  <a href="https://arxiv.org/abs/2605.31577">arXiv</a> &nbsp;&nbsp;
+  <a href="https://vision.rwth-aachen.de/surge">Project&nbsp;page</a> &nbsp;&nbsp;
+  <a href="https://huggingface.co/karimknaebel/surge-large/tree/main">Weights</a> &nbsp;&nbsp;
+  <a href="https://huggingface.co/spaces/karimknaebel/surge"><strong>Try&nbsp;the&nbsp;demo</strong></a> &nbsp;&nbsp;
+  <a href="#citation">BibTeX</a>
+</p>
 
-<table><tr><td><img width="2280" height="1182" alt="architecture" src="https://github.com/user-attachments/assets/c3823769-bc34-406c-bcf5-b9ee188acfc4" /></td></tr></table>
+<p align="center">
+  <img src="https://karimknaebel.github.io/storage/surge/figures/teaser.avif" width="800" alt="A 3D point map of a tree and building rotates into alignment with the original photograph.">
+  <br>
+  <em>Point maps from a single image with accurate local surface geometry.</em>
+</p>
 
-## 📢 News
+<p align="center">
+  <a href="#quickstart">Quickstart</a> &nbsp;&nbsp;
+  <a href="#python-api">Python</a> &nbsp;&nbsp;
+  <a href="apple/README.md">Swift&nbsp;&amp;&nbsp;Metal</a> &nbsp;&nbsp;
+  <a href="#evaluation">Evaluation</a> &nbsp;&nbsp;
+  <a href="#training">Training</a> &nbsp;&nbsp;
+  <a href="#architecture">Architecture</a>
+</p>
+
+## News and releases
 
 - 2026-12-28: Added [standalone Swift and Metal inference](apple/README.md) for macOS and iOS.
 - 2026-12-10: Training code released.
@@ -13,86 +34,108 @@
 - 2026-08-21: Evaluation code released.
 - 2026-06-01: arXiv v1, inference code, weights, and demo released.
 
-## Installation
+## Quickstart
 
-### From a local clone
-
-Clone the repository:
+Install [uv](https://docs.astral.sh/uv/), then run SurGe on a single photo. Replace `path/to/image.jpg` with your image path.
 
 ```bash
 git clone https://github.com/karimknaebel/surge
 cd surge
-```
-
-Install the dependencies for inference, evaluation, and training:
-
-```bash
 uv sync --all-extras
+uv run surge-infer path/to/image.jpg --save-maps --save-glb --save-ply
 ```
 
-This creates a virtual environment in `.venv/`.
-Run commands with `uv run` (e.g., `uv run surge-infer ...`), or just activate it as usual with `source .venv/bin/activate`.
+The first run downloads the [surge-large weights](https://huggingface.co/karimknaebel/surge-large/tree/main).
+For `image.jpg`, you'll find the textured mesh, point cloud, maps, and camera metadata in `output/image/`.
+See [output conventions](#output-conventions) for the full list of files.
 
-Alternatively, with pip: `pip install -e ".[cli,eval,train]"`
+- **Browser** · Try the [hosted Gradio demo](https://huggingface.co/spaces/karimknaebel/surge) or [run it with your local checkout](https://huggingface.co/spaces/karimknaebel/surge/blob/main/README.md#use-a-local-surge-checkout).
+- **macOS and iOS** · Use the [Swift package or Mac CLI](apple/README.md) to run inference with Metal, without Python or PyTorch.
 
-### As a library
+### Installation
 
-Use SurGe in an existing project:
+The quickstart installs the dependencies for inference, evaluation, and training in `.venv/`.
+Use `uv run` for the commands below or activate the environment with `source .venv/bin/activate`.
+
+To use SurGe as a library in an existing Python 3.12+ project, install just the core package.
 
 ```bash
 uv add git+https://github.com/karimknaebel/surge
 ```
 
-Alternatively, with pip: `pip install git+https://github.com/karimknaebel/surge`
+<details>
+<summary>Install with pip</summary>
 
-## Usage
+For a local checkout, run `pip install -e ".[cli,eval,train]"` from the repository root.
+For the library alone, run `pip install git+https://github.com/karimknaebel/surge`.
+
+</details>
+
+## Inference
 
 ### Python API
 
-SurGe expects image tensors in `BCHW` format with unnormalized RGB values in `[0, 1]`.
-Do not apply ImageNet normalization or similar preprocessing.
+Pass RGB images as `(B, 3, H, W)` tensors with values in `[0, 1]`. Skip ImageNet normalization.
+This example runs on CUDA and returns a point map, depth map, and camera intrinsics.
 
 ```python
 import torch
+from PIL import Image
+from torchvision.transforms.functional import to_tensor
+
 from surge import SurGe
 
 model = SurGe.from_pretrained("karimknaebel/surge-large").cuda()
-image = torch.rand(1, 3, 518, 518, device="cuda")
+image = to_tensor(Image.open("path/to/image.jpg").convert("RGB")).unsqueeze(0)
 
 with torch.autocast("cuda", dtype=torch.float16):
     result = model.infer(image)
-points = result["points"]  # (B, H, W, 3)
-depth = result["depth"]  # (B, H, W)
+
+points = result["points"]          # (B, H, W, 3)
+depth = result["depth"]            # (B, H, W)
 intrinsics = result["intrinsics"]  # (B, 3, 3)
 ```
 
-### 🚀 Inference CLI
+### Inference CLI
 
-Run inference on an image or a directory of images:
+To process a directory of images and save a textured mesh for each one, choose an output directory with `--output-dir`.
 
-```
-uv run surge-infer path/to/image.jpg --output-dir output
-```
-
-By default, the Inference CLI writes `mesh.glb` for each input image.
-Add output flags as needed:
-
-```
-uv run surge-infer path/to/images --save-maps --save-glb --save-ply
+```bash
+uv run surge-infer path/to/images --output-dir results
 ```
 
-Use `--forward-output-area min` for faster inference or `surge-infer --help` for all options.
-For interactive viewing, use `--show-mesh` to open the reconstructed mesh with trimesh, or `--rerun` to log the inference results to a Rerun viewer.
+| Option | Effect |
+| --- | --- |
+| `--forward-output-area min` | Use the smallest trained resolution for faster inference. |
+| `--show-mesh` | Open the reconstructed mesh in a trimesh viewer. |
+| `--rerun` | Log predictions to a Rerun viewer. |
 
-For inference on macOS and iOS without Python or PyTorch, see the [Swift package and Mac CLI](apple/README.md).
+Run `uv run surge-infer --help` for all options.
 
-### 🖥️ Gradio App
+### Output conventions
 
-Try the [hosted demo](https://huggingface.co/spaces/karimknaebel/surge) or [run the demo with your local SurGe checkout](https://huggingface.co/spaces/karimknaebel/surge/blob/main/README.md#use-a-local-surge-checkout).
+The CLI creates one folder per image. It saves a textured mesh by default when you select no output or viewer options.
 
-### 📊 Evaluation
+| Flag | File | Contents |
+| --- | --- | --- |
+| `--save-glb` | `mesh.glb` | Textured mesh |
+| `--save-ply` | `point_cloud.ply` | Point cloud with vertex colors |
+| `--save-maps` | `image.png` | Input RGB image |
+| | `depth_colorized.png` | Colorized depth |
+| | `point_map.exr` | Float32 XYZ points with `NaN` for masked pixels |
+| | `point_normal_map.png` | Unit surface normals encoded as RGB |
+| | `intrinsics.json` | 3 × 3 camera intrinsics matrix |
+| | `fov.json` | Horizontal and vertical fields of view in degrees |
 
-Download MoGe's processed evaluation datasets from [Hugging Face](https://huggingface.co/datasets/Ruicheng/monocular-geometry-evaluation) and extract them under `data/eval`:
+**Coordinates.** Point and normal maps use the OpenCV convention (RDF), with +X right, +Y down, and +Z forward.
+Meshes and point clouds use RUB, with +X right, +Y up, and +Z backward.
+
+**Normals.** RGB stores `[X, -Y, -Z]` mapped from `[-1, 1]` to `[0, 255]`. Invalid pixels are `[127, 127, 127]`.
+Renormalize after decoding if needed.
+
+## Evaluation
+
+Download MoGe's processed evaluation datasets from [Hugging Face](https://huggingface.co/datasets/Ruicheng/monocular-geometry-evaluation) and extract them under `data/eval`.
 
 ```bash
 mkdir -p data/eval
@@ -102,19 +145,24 @@ uv run hf download Ruicheng/monocular-geometry-evaluation \
 unzip 'data/eval/*.zip' -d data/eval
 ```
 
-Run the full suite from the repository root:
+Run the full suite from the repository root.
 
 ```bash
 uv run surge-eval --output eval_output/surge.json
 ```
 
 We include [official surge-large results](eval_output/surge-large.d9de0808.json) for reference.
+To measure local surface accuracy, we compute normals from the predicted and ground-truth point maps.
+The [mean angular error](src/surge/evaluation/metrics.py#L97-L117) ($\mathrm{MAE}_{\mathrm{normal}}$) is the average angle between corresponding normals in degrees.
 
-### Training
+## Training
+
+SurGe uses a [point gradient matching loss](src/surge/training/losses.py#L22) ($\mathcal{L}_{\mathrm{pgm}}$) to learn local surface geometry.
+It compares predicted and ground-truth 3D displacements between neighboring pixels after scaling each displacement by inverse depth.
 
 Prepare your training data using [MoGe's data preparation guide](https://github.com/microsoft/MoGe/blob/74fbce054ebed49800de42d0ad0e83495065719a/docs/train.md#data-preparation).
 
-#### Fine-tuning quickstart
+### Fine-tuning quickstart
 
 The [example config](examples/finetune/config.py) fine-tunes the released surge-large checkpoint on four Virtual KITTI 2 scenes and holds out `Scene06` for validation.
 To use your own data, set the training and validation datasets in the config.
@@ -142,7 +190,7 @@ uv run surge-train examples/finetune/config.py -w workspace/finetune
 > [!TIP]
 > Print the fully resolved config with `uv run cfgx dump --format ruff examples/finetune/config.py`.
 
-#### Reproducing the surge-large checkpoint from the paper
+### Reproducing the surge-large checkpoint from the paper
 
 > [!NOTE]
 > GPT-6.2-Astra extracted this training code from the internal codebase we used to train surge-large.
@@ -161,7 +209,7 @@ uv run surge-train configs/surge-large/stage3_synthetic_finetune.py -w workspace
 For reference, our internal runs used four 96 GB GH200 GPUs per node.
 We measured about 400 ms per step on four nodes at base resolution and 500 ms per step on eight nodes at high resolution.
 
-#### Multi-GPU training
+### Multi-GPU training
 
 Start one `surge-train` process per GPU with your preferred distributed launcher.
 Each process selects its GPU using `LOCAL_RANK`.
@@ -169,32 +217,21 @@ When `WORLD_SIZE > 1`, SurGe initializes DDP with NCCL using PyTorch's standard 
 
 Gradient accumulation is computed automatically, so `global_batch_size` must be divisible by `WORLD_SIZE * micro_batch_size`.
 
-For example, on one node with four GPUs:
+This example uses four GPUs on a single node.
 
 ```bash
 uv run torchrun --standalone --nproc-per-node=4 --no-python surge-train \
   configs/surge-large/stage1_base_resolution.py -w workspace/surge-large
 ```
 
-### Output Conventions
+## Architecture
 
-Coordinate frames:
+SurGe uses a DINOv2 encoder and a Neighborhood Attention Decoder (NAD).
+The decoder upsamples the image features in four stages and projects them to 3D points.
 
-- `point_map.exr` and `point_normal_map.png`: RDF (OpenCV); `+X` right, `+Y` down, `+Z` forward.
-- `mesh.glb` and `point_cloud.ply`: RUB; `+X` right, `+Y` up, `+Z` backward.
+![SurGe architecture showing the DINOv2 encoder, the four upsampling stages of the decoder, and the attention and feed-forward layers inside each NAD block.](https://github.com/user-attachments/assets/c3823769-bc34-406c-bcf5-b9ee188acfc4)
 
-File formats:
-
-- `depth_colorized.png`: colorized depth visualization.
-- `point_map.exr`: float32 XYZ points.
-  Masked pixels are `NaN`.
-- `point_normal_map.png`: unit normals.
-  RGB stores `[X, -Y, -Z]` mapped from `[-1, 1]` to `[0, 255]`; invalid pixels are `[127, 127, 127]`.
-  Renormalize after decoding if needed.
-- `intrinsics.json`: camera intrinsics as a 3×3 JSON array.
-- `fov.json`: horizontal and vertical fields of view in degrees.
-
-## 🧩 Neighborhood Attention Decoder (NAD) Module
+### Neighborhood Attention Decoder
 
 The [NAD](src/surge/models/modules/heads/nad.py) is implemented as a reusable PyTorch module.
 To reuse it outside SurGe, copy it together with the [attention operators](src/surge/ops).
@@ -220,24 +257,16 @@ It is much faster and we saw no degradation compared to FP32 in our tests.
 You will likely need `torch.amp.GradScaler` with FP16 training.
 BF16 also works, but its lower precision can produce slightly less clean results in the highest-resolution stages.
 
-## 🧩 Point Gradient Matching ($\mathcal{L}_{\mathrm{pgm}}$)
-
-See the [point gradient matching loss](src/surge/training/losses.py#L22) used to train SurGe.
-
-## 🧩 Point Map Normal Mean Angular Error ($\mathrm{MAE}_{\mathrm{normal}}$)
-
-The [normal mean angular error metric](src/surge/evaluation/metrics.py#L97-L117) used to evaluate surface normals is included in the evaluation code.
-
-## ⚖️ License
+## License
 
 The **SurGe code** is released under the MIT license.
 The **SurGe weights** are released under CC BY-NC 4.0, due to the training datasets used.
 
-## 🙏 Acknowledgments
+## Acknowledgments
 
 We thank the [MoGe](https://github.com/microsoft/moge) project for their open-source code.
 
-## 🎓 Citation
+## Citation
 
 If you use our work in your research, please use the following BibTeX entry.
 
